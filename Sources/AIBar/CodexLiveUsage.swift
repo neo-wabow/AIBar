@@ -123,9 +123,13 @@ struct CodexLiveUsageClient {
             candidates.append(URL(fileURLWithPath: expandedDir).appendingPathComponent("codex").path)
         }
         candidates += [
+            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
             "/Applications/ChatGPT.app/Contents/Resources/codex",
+            "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
             "/Applications/Codex.app/Contents/Resources/codex",
+            home.appendingPathComponent("Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex").path,
             home.appendingPathComponent("Applications/ChatGPT.app/Contents/Resources/codex").path,
+            home.appendingPathComponent("Applications/Codex.app/Contents/Resources/codex-cli/bin/codex").path,
             home.appendingPathComponent("Applications/Codex.app/Contents/Resources/codex").path,
             home.appendingPathComponent(".local/bin/codex").path,
             "/opt/homebrew/bin/codex",
