@@ -9,7 +9,6 @@ if [ -n "${AI_BAR_SWIFT_SDK:-}" ]; then
 fi
 cd "$ROOT_DIR"
 "${SWIFTC[@]}" \
-    Sources/AIBar/Models.swift Sources/AIBar/DisplayPreferences.swift \
-    Sources/AIBar/CodexLiveUsage.swift Sources/AIBar/CodexQuotaClient.swift \
+    $(find Sources/AIBar -name '*.swift' ! -name 'AIBarApp.swift' -print) \
     Tests/AIBarTests/main.swift -o "$TEST_DIR/codex-quota-tests"
 "$TEST_DIR/codex-quota-tests"

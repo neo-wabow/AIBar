@@ -22,7 +22,15 @@ final class UsageStore: ObservableObject {
 
     let preferences: DisplayPreferences
 
-    private static let refreshInterval: TimeInterval = 60
+    private let refreshInterval: TimeInterval
+    private let codexTimeout: TimeInterval
+    private let collectCodex: @Sendable (ProviderUsage?) -> (usage: ProviderUsage, isLive: Bool)
+    private let collectClaude: @Sendable () -> UsageSnapshot
+    private var lastLiveCodex: ProviderUsage?
+    private var codexAttempt: UUID?
+    private var codexWorker: Task<Void, Never>?
+    private var codexDeadline: Task<Void, Never>?
+    private var isRefreshingClaude = false
     private var refreshTimer: DispatchSourceTimer?
     private var preferenceCancellable: AnyCancellable?
     // Holds the process in an "active" state so macOS App Nap does not suspend the
@@ -150,9 +158,21 @@ final class UsageStore: ObservableObject {
         return verticalPadding + providerListHeight + controlsHeight + footerHeight + errorHeight + sectionSpacing
     }
 
-    init(preferences: DisplayPreferences = .shared) {
+    init(
+        preferences: DisplayPreferences = .shared,
+        refreshInterval: TimeInterval = 60,
+        codexTimeout: TimeInterval = 35,
+        collectCodex: @escaping @Sendable (ProviderUsage?) -> (usage: ProviderUsage, isLive: Bool) = {
+            UsageCollector().collectCodex(previousLive: $0)
+        },
+        collectClaude: @escaping @Sendable () -> UsageSnapshot = { UsageCollector().collectClaude() }
+    ) {
         self.preferences = preferences
-        nextRefreshAt = Date().addingTimeInterval(Self.refreshInterval)
+        self.refreshInterval = refreshInterval
+        self.codexTimeout = codexTimeout
+        self.collectCodex = collectCodex
+        self.collectClaude = collectClaude
+        nextRefreshAt = Date().addingTimeInterval(refreshInterval)
 
         // Prevent App Nap from freezing the periodic refresh while the app sits idle in
         // the menu bar. We still allow the system to sleep normally; on wake AppDelegate
@@ -166,12 +186,16 @@ final class UsageStore: ObservableObject {
         // makes periodic refreshes reliable while this menu-bar app sits idle.
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(
-            deadline: .now() + Self.refreshInterval,
-            repeating: Self.refreshInterval,
+            deadline: .now() + refreshInterval,
+            repeating: refreshInterval,
             leeway: .seconds(2)
         )
         timer.setEventHandler { [weak self] in
-            Task { await self?.refresh() }
+            Task {
+                guard let self else { return }
+                self.nextRefreshAt = Date().addingTimeInterval(self.refreshInterval)
+                await self.refresh()
+            }
         }
         refreshTimer = timer
         timer.resume()
@@ -182,6 +206,8 @@ final class UsageStore: ObservableObject {
     }
 
     deinit {
+        codexDeadline?.cancel()
+        codexWorker?.cancel()
         refreshTimer?.setEventHandler {}
         refreshTimer?.cancel()
         if let backgroundActivity {
@@ -190,15 +216,77 @@ final class UsageStore: ObservableObject {
     }
 
     func refresh() async {
-        guard !isRefreshing else { return }
+        startCodexRefresh()
+
+        guard !isRefreshingClaude else { return }
+        isRefreshingClaude = true
         isRefreshing = true
-        let newSnapshot = await Task.detached(priority: .utility) {
-            UsageCollector().collect()
-        }.value
-        snapshot = newSnapshot
-        nextRefreshAt = Date().addingTimeInterval(Self.refreshInterval)
+        let collect = collectClaude
+        let result = await Task.detached(priority: .utility) { collect() }.value
+        var updated = snapshot
+        updated.claude = result.claude
+        updated.claudeAccounts = result.claudeAccounts
+        updated.errors = result.errors
+        snapshot = updated
+        isRefreshingClaude = false
+        isRefreshing = codexAttempt != nil
+    }
+
+    private func startCodexRefresh() {
+        guard codexAttempt == nil else { return }
+        let attempt = UUID()
+        codexAttempt = attempt
+        isRefreshing = true
+
+        let collect = collectCodex
+        let previous = lastLiveCodex
+        codexWorker = Task.detached(priority: .utility) { [weak self] in
+            let result = collect(previous)
+            guard !Task.isCancelled else { return }
+            await self?.finishCodexRefresh(attempt, usage: result.usage, isLive: result.isLive)
+        }
+        codexDeadline = Task { [weak self, codexTimeout] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(codexTimeout * 1_000_000_000))
+            } catch {
+                return
+            }
+            self?.timeOutCodexRefresh(attempt)
+        }
+    }
+
+    private func timeOutCodexRefresh(_ attempt: UUID) {
+        guard codexAttempt == attempt else { return }
+        codexWorker?.cancel()
+        var usage = snapshot.codex
+        usage.primaryLimit = nil
+        usage.secondaryLimit = nil
+        usage.rateLimitCapturedAt = nil
+        usage.planType = nil
+        usage.accountName = nil
+        let reason = "Codex 額度查詢逾時"
+        usage.note = "\(reason)，稍後自動重試。"
+        usage.retainCodexQuota(from: lastLiveCodex, at: Date(), reason: reason)
+        finishCodexRefresh(attempt, usage: usage, isLive: false)
+    }
+
+    private func finishCodexRefresh(_ attempt: UUID, usage: ProviderUsage, isLive: Bool) {
+        // An expired attempt can finish after a newer one has already started.
+        guard codexAttempt == attempt else { return }
+        codexDeadline?.cancel()
+        codexDeadline = nil
+        codexWorker = nil
+        codexAttempt = nil
+        if isLive {
+            lastLiveCodex = usage
+        }
+
+        var updated = snapshot
+        updated.codex = usage
+        updated.capturedAt = Date()
+        snapshot = updated
         hasCompletedInitialRefresh = true
-        isRefreshing = false
+        isRefreshing = isRefreshingClaude
     }
 
     private func menuBarRemainingValues() -> [Double] {

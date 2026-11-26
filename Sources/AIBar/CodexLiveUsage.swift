@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 struct CodexLiveLimits {
@@ -43,18 +44,11 @@ struct CodexLiveUsageClient {
 
         output.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            guard !data.isEmpty else { completed.signal(); return }
-            if response.append(data), response.hasCompleted {
+            if data.isEmpty || response.append(data) {
                 completed.signal()
             }
         }
-
-        do {
-            try process.run()
-        } catch {
-            output.fileHandleForReading.readabilityHandler = nil
-            return nil
-        }
+        defer { output.fileHandleForReading.readabilityHandler = nil }
 
         let messages = [
             #"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"aibar","version":"1.0"},"capabilities":{"experimentalApi":true}}}"#,
@@ -63,22 +57,29 @@ struct CodexLiveUsageClient {
             #"{"id":3,"method":"account/rateLimits/read","params":null}"#
         ].joined(separator: "\n") + "\n"
 
+        // The fixed request fits in an empty pipe. Queue it before launching so
+        // an early CLI exit cannot close the reader during the write.
         do {
             try input.fileHandleForWriting.write(contentsOf: Data(messages.utf8))
+            try process.run()
         } catch {
-            output.fileHandleForReading.readabilityHandler = nil
-            if process.isRunning { process.terminate() }
             return nil
         }
 
-        let didComplete = completed.wait(timeout: .now() + max(timeout, 1)) == .success
-        output.fileHandleForReading.readabilityHandler = nil
+        let didComplete = completed.wait(timeout: .now() + max(timeout, 0)) == .success
+        if process.isRunning {
+            if didComplete {
+                process.terminate()
+            } else {
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
         try? input.fileHandleForWriting.close()
-        if process.isRunning { process.terminate() }
 
-        guard didComplete, let result = response.result else { return nil }
+        guard didComplete,
+              let (result, accountEmail) = response.snapshot() else { return nil }
         var limits = parse(result)
-        limits?.accountEmail = response.accountEmail
+        limits?.accountEmail = accountEmail
         return limits
     }
 
@@ -90,7 +91,7 @@ struct CodexLiveUsageClient {
 
         let primary = rateWindow(from: snapshot["primary"] as? [String: Any])
         let secondary = rateWindow(from: snapshot["secondary"] as? [String: Any])
-        guard primary != nil || secondary != nil else { return nil }
+        guard primary?.validCodexQuota(at: now) != nil || secondary?.validCodexQuota(at: now) != nil else { return nil }
 
         return CodexLiveLimits(
             primary: primary,
@@ -104,7 +105,7 @@ struct CodexLiveUsageClient {
         let used = number(dictionary["usedPercent"])
         let duration = integer(dictionary["windowDurationMins"])
         let reset = number(dictionary["resetsAt"])
-        let resetsAt = reset.map { Date(timeIntervalSince1970: $0) }
+        let resetsAt = reset.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         guard used != nil || resetsAt != nil else { return nil }
 
         return RateWindow(
@@ -146,31 +147,34 @@ struct CodexLiveUsageClient {
     }
 
     private func number(_ value: Any?) -> Double? {
-        if let value = value as? NSNumber { return value.doubleValue }
-        if let value = value as? String { return Double(value) }
-        return nil
+        let number: Double?
+        if let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() {
+            number = value.doubleValue
+        } else if let value = value as? String {
+            number = Double(value)
+        } else {
+            number = nil
+        }
+        return number.flatMap { $0.isFinite ? $0 : nil }
     }
 
     private func integer(_ value: Any?) -> Int? {
-        number(value).map(Int.init)
+        number(value).flatMap { Int(exactly: $0) }
     }
 }
 
 private final class CodexAppServerResponse {
     private let lock = NSLock()
     private var buffer = Data()
-    private(set) var result: [String: Any]?
-    private(set) var accountEmail: String?
+    private var result: [String: Any]?
+    private var accountEmail: String?
     private var receivedAccount = false
     private var receivedLimits = false
-    private var didSignal = false
-
-    var hasCompleted: Bool {
+    func snapshot() -> ([String: Any], String?)? {
         lock.lock()
         defer { lock.unlock() }
-        guard receivedLimits, receivedAccount, !didSignal else { return false }
-        didSignal = true
-        return true
+        guard receivedLimits, let result else { return nil }
+        return (result, accountEmail)
     }
 
     func append(_ data: Data) -> Bool {

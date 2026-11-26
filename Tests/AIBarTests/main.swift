@@ -100,6 +100,154 @@ final class CodexQuotaTests {
         client.send = { _ in throw TestFailure(message: "Must not send credentials") }
         try expectThrows(try client.fetch()) { try expectEqual($0 as? CodexQuotaError, .unsupportedConfiguration) }
     }
+
+    func testAppServerTimeoutKillsStalledProcess() throws {
+        let executable = directory.appendingPathComponent("codex")
+        try """
+        #!/bin/sh
+        trap '' TERM
+        printf '%s' "$$" > "$CODEX_INSTALL_DIR/pid"
+        while IFS= read -r line; do :; done
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+        let client = CodexLiveUsageClient(environment: ["CODEX_INSTALL_DIR": directory.path])
+        let start = ProcessInfo.processInfo.systemUptime
+        try expectNil(client.fetch(timeout: 0.5))
+        guard ProcessInfo.processInfo.systemUptime - start < 3 else {
+            throw TestFailure(message: "Stalled CLI blocked past its deadline")
+        }
+        let pidText = try String(contentsOf: directory.appendingPathComponent("pid"), encoding: .utf8)
+        guard let pid = Int32(pidText) else { throw TestFailure(message: "Missing fixture PID") }
+        for _ in 0..<100 {
+            if kill(pid, 0) != 0, errno == ESRCH { return }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        throw TestFailure(message: "Stalled CLI process was not cleaned up")
+    }
+
+    func testRetainedQuotaDiscardsExpiredWindows() throws {
+        let date = Date()
+        var previous = ProviderUsage(kind: .codex)
+        previous.rateLimitCapturedAt = date.addingTimeInterval(-16 * 60)
+        previous.primaryLimit = RateWindow(usedPercent: 60, resetsAt: date)
+        previous.secondaryLimit = RateWindow(usedPercent: 20, resetsAt: date.addingTimeInterval(60))
+        var current = ProviderUsage(kind: .codex)
+        try expectEqual(current.retainCodexQuota(from: previous, at: date, reason: "offline"), true)
+        try expectNil(current.primaryLimit)
+        try expectEqual(current.secondaryLimit?.remainingPercent, 80)
+
+        previous.secondaryLimit?.resetsAt = nil
+        current = ProviderUsage(kind: .codex)
+        try expectEqual(current.retainCodexQuota(from: previous, at: date, reason: "offline"), false)
+        try expectNil(current.secondaryLimit)
+    }
+
+    @MainActor
+    func testAutomaticRecoveryInSameStore() async throws {
+        let fixture = try CodexRefreshFixture(directory: directory)
+        let store = UsageStore(
+            refreshInterval: 1.5,
+            codexTimeout: 0.75,
+            collectCodex: { fixture.collectCodex(previous: $0) },
+            collectClaude: {
+                _ = fixture.releaseClaude.wait(timeout: .now() + 20)
+                return UsageSnapshot()
+            }
+        )
+        let initialRefresh = Task { await store.refresh() }
+        defer {
+            fixture.releaseClaude.signal()
+            fixture.releaseCodex.signal()
+        }
+
+        try await waitForCodex(store, remaining: 86, note: "查詢即時額度")
+        try await waitForCodex(store, remaining: 86, note: "上次有效額度")
+        try await waitForCodex(store, remaining: 86, note: "查詢逾時")
+        try await waitForCodex(store, remaining: 63, note: "查詢即時額度")
+        fixture.releaseCodex.signal()
+        let lateResultReturned = await Task.detached { fixture.waitForLateResult() }.value
+        try expectEqual(lateResultReturned, true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        try expectEqual(store.snapshot.codex.primaryLimit?.remainingPercent, 63)
+        fixture.releaseClaude.signal()
+        await initialRefresh.value
+        try expectEqual(store.snapshot.codex.primaryLimit?.remainingPercent, 63)
+    }
+
+    @MainActor
+    private func waitForCodex(_ store: UsageStore, remaining: Double, note: String) async throws {
+        for _ in 0..<240 {
+            let usage = store.snapshot.codex
+            if usage.primaryLimit?.remainingPercent == remaining, usage.note?.contains(note) == true { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw TestFailure(message: "Did not see \(remaining)% with note \(note)")
+    }
+
+}
+
+// The real collector talks to an isolated app-server fixture. The held call
+// simulates work that returns after the store's watchdog has moved on.
+private final class CodexRefreshFixture: @unchecked Sendable {
+    let releaseClaude = DispatchSemaphore(value: 0)
+    let releaseCodex = DispatchSemaphore(value: 0)
+    private let lateResultReturned = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var attempts = 0
+    private let directory: URL
+
+    init(directory: URL) throws {
+        self.directory = directory
+        let executable = directory.appendingPathComponent("codex")
+        try """
+        #!/bin/sh
+        test "$FIXTURE_USED" != fail || exit 1
+        printf '%s\\n' '{"id":2,"result":{"account":{"email":"fixture@example.invalid"}}}'
+        printf '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":%s,"windowDurationMins":300}}}}\\n' "$FIXTURE_USED"
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    }
+
+    func waitForLateResult() -> Bool {
+        lateResultReturned.wait(timeout: .now() + 3) == .success
+    }
+
+    func collectCodex(previous: ProviderUsage?) -> (usage: ProviderUsage, isLive: Bool) {
+        lock.lock()
+        attempts += 1
+        let attempt = attempts
+        lock.unlock()
+
+        if attempt == 3 {
+            _ = releaseCodex.wait(timeout: .now() + 20)
+            var late = ProviderUsage(kind: .codex)
+            late.rateLimitCapturedAt = Date()
+            late.primaryLimit = RateWindow(usedPercent: 99)
+            lateResultReturned.signal()
+            return (late, true)
+        }
+
+        let used = attempt == 1 ? "14" : attempt == 2 ? "fail" : "37"
+        let environment = [
+            "CODEX_INSTALL_DIR": directory.path,
+            "CODEX_HOME": directory.path,
+            "FIXTURE_USED": used
+        ]
+        return UsageCollector(fileManager: FixtureFileManager(home: directory), environment: environment)
+            .collectCodex(previousLive: previous)
+    }
+}
+
+private final class FixtureFileManager: FileManager, @unchecked Sendable {
+    private let home: URL
+
+    init(home: URL) {
+        self.home = home
+        super.init()
+    }
+
+    override var homeDirectoryForCurrentUser: URL { home }
 }
 
 struct TestFailure: Error { let message: String }
@@ -122,7 +270,9 @@ let checks: [(String, (CodexQuotaTests) throws -> Void)] = [
     ("testAPIKeyDoesNotUseLeftoverChatGPTTokens", { try $0.testAPIKeyDoesNotUseLeftoverChatGPTTokens() }),
     ("testUnauthorizedNeverRefreshesOrChangesCredential", { try $0.testUnauthorizedNeverRefreshesOrChangesCredential() }),
     ("testUnknownQuotaIsNotReportedAsFullAndExpiryIsPreserved", { try $0.testUnknownQuotaIsNotReportedAsFullAndExpiryIsPreserved() }),
-    ("testCustomBackendNeverReceivesStoredCredentials", { try $0.testCustomBackendNeverReceivesStoredCredentials() })
+    ("testCustomBackendNeverReceivesStoredCredentials", { try $0.testCustomBackendNeverReceivesStoredCredentials() }),
+    ("testAppServerTimeoutKillsStalledProcess", { try $0.testAppServerTimeoutKillsStalledProcess() }),
+    ("testRetainedQuotaDiscardsExpiredWindows", { try $0.testRetainedQuotaDiscardsExpiredWindows() })
 ]
 for (name, check) in checks {
     let suite = CodexQuotaTests()
@@ -137,4 +287,19 @@ for (name, check) in checks {
         exit(1)
     }
 }
-print("Passed \(checks.count) Codex quota checks")
+Task { @MainActor in
+    let suite = CodexQuotaTests()
+    do {
+        try suite.setUpWithError()
+        try await suite.testAutomaticRecoveryInSameStore()
+        try suite.tearDownWithError()
+        print("PASS testAutomaticRecoveryInSameStore")
+        print("Passed \(checks.count + 1) Codex quota checks")
+        exit(0)
+    } catch {
+        try? suite.tearDownWithError()
+        print("FAIL testAutomaticRecoveryInSameStore: \(error)")
+        exit(1)
+    }
+}
+dispatchMain()

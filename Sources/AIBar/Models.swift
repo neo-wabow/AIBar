@@ -58,6 +58,8 @@ struct TokenTotals: Equatable {
 }
 
 struct RateWindow: Equatable {
+    static let unknownResetMaxAge: TimeInterval = 15 * 60
+
     var usedPercent: Double?
     var windowMinutes: Int?
     var resetsAt: Date?
@@ -66,6 +68,12 @@ struct RateWindow: Equatable {
     var remainingPercent: Double? {
         guard let usedPercent else { return nil }
         return min(max(100 - usedPercent, 0), 100)
+    }
+
+    func validCodexQuota(at date: Date) -> RateWindow? {
+        guard let usedPercent, (0...100).contains(usedPercent),
+              !isExpired, resetsAt.map({ $0 > date }) ?? true else { return nil }
+        return self
     }
 }
 
@@ -120,6 +128,29 @@ struct ProviderUsage: Identifiable, Equatable {
     /// Set when this Claude account's login can no longer be refreshed; the card
     /// then offers a re-login for its config dir instead of frozen numbers.
     var claudeRelogin: ClaudeReloginTarget?
+
+    @discardableResult
+    mutating func retainCodexQuota(from previous: ProviderUsage?, at date: Date, reason: String) -> Bool {
+        guard let previous, let capturedAt = previous.rateLimitCapturedAt else { return false }
+        func retainedWindow(_ window: RateWindow?) -> RateWindow? {
+            // Without a reset time, use the same 15-minute freshness limit as the session fallback.
+            guard let window, window.resetsAt != nil || date.timeIntervalSince(capturedAt) <= RateWindow.unknownResetMaxAge else {
+                return nil
+            }
+            return window.validCodexQuota(at: date)
+        }
+        let primary = retainedWindow(previous.primaryLimit)
+        let secondary = retainedWindow(previous.secondaryLimit)
+        guard primary != nil || secondary != nil else { return false }
+
+        primaryLimit = primary
+        secondaryLimit = secondary
+        rateLimitCapturedAt = capturedAt
+        planType = previous.planType
+        accountName = previous.accountName
+        note = "\(reason)；暫時顯示 \(DateFormatters.reset.string(from: capturedAt)) 的上次有效額度，稍後自動重試。"
+        return true
+    }
 
     var weekTotal: TokenTotals {
         dailyTotals.values.reduce(TokenTotals()) { partial, totals in

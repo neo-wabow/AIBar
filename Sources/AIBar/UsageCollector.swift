@@ -33,51 +33,73 @@ struct UsageCollector {
     }
 
     func collect() -> UsageSnapshot {
-        var snapshot = UsageSnapshot(capturedAt: now)
-        let windows = TimeWindows(calendar: calendar, now: now)
+        let codex = collectCodex().usage
+        var snapshot = collectClaude()
+        snapshot.codex = codex
+        return snapshot
+    }
 
-        do {
-            var codex = try collectCodex(windows: windows)
-            let client = CodexLiveUsageClient(
-                fileManager: fileManager,
-                now: now,
-                environment: environment
-            )
-            var live = client.fetch()
-            var failureNote = "Codex 即時額度無法取得"
-            if live == nil {
-                do {
-                    let home = CodexCredentialStore.homeURL(environment: environment, userHome: homeURL())
-                    live = try CodexQuotaClient(credentials: CodexCredentialStore(home: home), now: now).fetch()
-                } catch let error as CodexQuotaError {
-                    failureNote = error.userMessage
-                } catch {
-                    failureNote = "暫時無法讀取 Codex 即時額度"
-                }
+    func collectCodex(previousLive: ProviderUsage? = nil) -> (usage: ProviderUsage, isLive: Bool) {
+        let windows = TimeWindows(calendar: calendar, now: now)
+        var codex = collectCodex(windows: windows)
+        guard !Task.isCancelled else { return (codex, false) }
+
+        let client = CodexLiveUsageClient(fileManager: fileManager, now: now, environment: environment)
+        var live = client.fetch()
+        var failureNote = "Codex 即時額度無法取得"
+        guard !Task.isCancelled else { return (codex, false) }
+        if live == nil {
+            do {
+                let home = CodexCredentialStore.homeURL(environment: environment, userHome: homeURL())
+                live = try CodexQuotaClient(credentials: CodexCredentialStore(home: home), now: now).fetch()
+            } catch let error as CodexQuotaError {
+                failureNote = error.userMessage
+            } catch {
+                failureNote = "暫時無法讀取 Codex 即時額度"
             }
-            if let live {
-                codex.primaryLimit = live.primary
-                codex.secondaryLimit = live.secondary
+        }
+
+        let completedAt = Date()
+        if let live {
+            let primary = live.primary?.validCodexQuota(at: completedAt)
+            let secondary = live.secondary?.validCodexQuota(at: completedAt)
+            if primary != nil || secondary != nil {
+                codex.primaryLimit = primary
+                codex.secondaryLimit = secondary
+                codex.rateLimitCapturedAt = completedAt
                 codex.planType = live.planType ?? codex.planType
                 codex.accountName = live.accountEmail
                 codex.note = "使用這台 Mac 既有的 Codex 登入狀態查詢即時額度。"
                     + (live.accountEmail.map { "帳號：\($0)" } ?? "")
-            } else if let capturedAt = codex.rateLimitCapturedAt {
-                let lastUpdated = DateFormatters.reset.string(from: capturedAt)
-                if now.timeIntervalSince(capturedAt) > Self.codexLocalSnapshotMaxAge {
-                    codex.primaryLimit = nil
-                    codex.secondaryLimit = nil
-                    codex.note = "\(failureNote)；本機快照最後更新於 \(lastUpdated)，已停止顯示舊百分比。"
-                } else {
+                return (codex, true)
+            }
+        }
+
+        if codex.retainCodexQuota(from: previousLive, at: completedAt, reason: failureNote) {
+            return (codex, false)
+        }
+
+        codex.note = failureNote
+        if let capturedAt = codex.rateLimitCapturedAt {
+            let lastUpdated = DateFormatters.reset.string(from: capturedAt)
+            if completedAt.timeIntervalSince(capturedAt) > Self.codexLocalSnapshotMaxAge {
+                codex.primaryLimit = nil
+                codex.secondaryLimit = nil
+                codex.note = "\(failureNote)；本機快照最後更新於 \(lastUpdated)，已停止顯示舊百分比。"
+            } else {
+                codex.primaryLimit = codex.primaryLimit?.validCodexQuota(at: completedAt)
+                codex.secondaryLimit = codex.secondaryLimit?.validCodexQuota(at: completedAt)
+                if codex.primaryLimit != nil || codex.secondaryLimit != nil {
                     codex.note = "\(failureNote)；目前顯示 \(lastUpdated) 的本機快照。"
                 }
-            } else {
-                codex.note = failureNote
             }
-            snapshot.codex = codex
-        } catch {
-            snapshot.errors.append("Codex: \(error.localizedDescription)")
         }
+        return (codex, false)
+    }
+
+    func collectClaude() -> UsageSnapshot {
+        var snapshot = UsageSnapshot(capturedAt: now)
+        let windows = TimeWindows(calendar: calendar, now: now)
 
         do {
             // ~/.claude.json describes the *default* account only; every other config
@@ -121,11 +143,12 @@ struct UsageCollector {
         return snapshot
     }
 
-    private func collectCodex(windows: TimeWindows) throws -> ProviderUsage {
+    private func collectCodex(windows: TimeWindows) -> ProviderUsage {
         let roots = codexSessionRoots()
         var checkedRoots: [URL] = []
 
         for root in roots {
+            if Task.isCancelled { break }
             checkedRoots.append(root)
             let usage = collectCodex(windows: windows, root: root)
             if usage.events > 0 {
@@ -146,7 +169,9 @@ struct UsageCollector {
         var latestPlanEventAt: [String: Date] = [:]
 
         for file in files {
+            if Task.isCancelled { return usage }
             for line in linesContainingAny([Self.tokenCountMarker], in: file) {
+                if Task.isCancelled { return usage }
                 guard
                     let object = parseJSONObject(line),
                     let payload = object["payload"] as? [String: Any],
@@ -473,6 +498,7 @@ struct UsageCollector {
 
         var accounts: [ProviderUsage] = []
         for case let file as URL in enumerator {
+            if Task.isCancelled { break }
             guard file.pathExtension == "json" else { continue }
             guard let object = readJSONObject(from: file) else { continue }
 
@@ -762,6 +788,7 @@ struct UsageCollector {
             var lineStart = 0
             var i = 0
             while i <= count {
+                if i.isMultiple(of: 65_536), Task.isCancelled { break }
                 if i == count || bytes[i] == 0x0A {
                     if i > lineStart,
                        Self.lineContainsAnyMarker(bytes, from: lineStart, to: i, markers: markers) {
