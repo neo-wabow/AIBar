@@ -197,9 +197,14 @@ struct UsagePopover: View {
 
     @ViewBuilder
     private func providerCard(for provider: ProviderUsage) -> some View {
+        let accent: Color = switch provider.kind {
+        case .codex: AppColors.codexAccent
+        case .claude: AppColors.claudeAccent
+        case .antigravity: AppColors.antigravityAccent
+        }
         let card = ProviderCard(
             usage: provider,
-            accent: provider.kind == .codex ? AppColors.codexAccent : AppColors.claudeAccent,
+            accent: accent,
             showsDragHandle: canReorderProviders,
             showsAccountName: provider.kind == .claude && claudeAccountCount >= 2
         )
@@ -215,7 +220,10 @@ struct UsagePopover: View {
                     delegate: ProviderReorderDropDelegate(
                         targetKey: provider.orderKey,
                         draggedKey: $draggedKey,
-                        currentOrder: { store.visibleProviders.map(\.orderKey) },
+                        currentOrder: {
+                            store.snapshot.orderedProviders(customOrder: store.preferences.providerOrder, mode: .all)
+                                .map(\.orderKey)
+                        },
                         preferences: store.preferences
                     )
                 )

@@ -3,6 +3,7 @@ import Foundation
 enum ProviderKind: String, CaseIterable, Identifiable {
     case codex
     case claude
+    case antigravity
 
     var id: String { rawValue }
 
@@ -10,6 +11,7 @@ enum ProviderKind: String, CaseIterable, Identifiable {
         switch self {
         case .codex: return "Codex"
         case .claude: return "Claude"
+        case .antigravity: return "Antigravity"
         }
     }
 
@@ -17,6 +19,7 @@ enum ProviderKind: String, CaseIterable, Identifiable {
         switch self {
         case .codex: return "CX"
         case .claude: return "CL"
+        case .antigravity: return "AG"
         }
     }
 
@@ -24,6 +27,7 @@ enum ProviderKind: String, CaseIterable, Identifiable {
         switch self {
         case .codex: return "Codex 本機額度快照"
         case .claude: return "官方 statusline 剩餘"
+        case .antigravity: return "Antigravity 桌面版額度"
         }
     }
 
@@ -31,6 +35,7 @@ enum ProviderKind: String, CaseIterable, Identifiable {
         switch self {
         case .codex: return "terminal.fill"
         case .claude: return "sparkles"
+        case .antigravity: return "triangle"
         }
     }
 }
@@ -77,9 +82,7 @@ struct RateWindow: Equatable {
     }
 }
 
-/// A per-model weekly window (e.g. "Fable") that sits alongside the overall
-/// "All models" limit. Surfaced in the card only; intentionally kept out of the
-/// menu-bar worst-quota calculation, which tracks the overall session/weekly caps.
+/// An allowance for a specific model or group of models.
 struct ScopedLimit: Equatable {
     var label: String
     var window: RateWindow
@@ -115,8 +118,7 @@ struct ProviderUsage: Identifiable, Equatable {
     var sourceFiles: Int = 0
     var primaryLimit: RateWindow?
     var secondaryLimit: RateWindow?
-    /// Per-model weekly windows (e.g. Fable), parsed from the official `limits`
-    /// array. Displayed below the overall limits; not part of the menu-bar worst %.
+    /// Claude's per-model limits or Antigravity's model group windows.
     var scopedLimits: [ScopedLimit] = []
     var planType: String?
     var latestModel: String?
@@ -221,7 +223,15 @@ struct ProviderUsage: Identifiable, Equatable {
     }
 
     var hasOfficialLimits: Bool {
-        primaryLimit != nil || secondaryLimit != nil
+        primaryLimit != nil || secondaryLimit != nil || (kind == .antigravity && !scopedLimits.isEmpty)
+    }
+
+    func antigravityRemaining(at date: Date = Date()) -> Double? {
+        scopedLimits.compactMap { limit -> Double? in
+            let window = limit.window
+            guard !window.isExpired, window.resetsAt.map({ $0 > date }) ?? true else { return nil }
+            return window.remainingPercent
+        }.min()
     }
 
     /// Stable identity for persisting the user's custom card order. Uses the merge
@@ -230,6 +240,7 @@ struct ProviderUsage: Identifiable, Equatable {
         switch kind {
         case .codex: return "codex"
         case .claude: return "claude:\(claudeMergeKey ?? accountName ?? "default")"
+        case .antigravity: return "antigravity"
         }
     }
 }
@@ -287,10 +298,11 @@ struct UsageSnapshot: Equatable {
     var codex = ProviderUsage(kind: .codex)
     var claude = ProviderUsage(kind: .claude)
     var claudeAccounts: [ProviderUsage] = []
+    var antigravity = ProviderUsage(kind: .antigravity)
     var capturedAt = Date()
     var errors: [String] = []
 
     var providers: [ProviderUsage] {
-        [codex] + (claudeAccounts.isEmpty ? [claude] : claudeAccounts)
+        [codex] + (claudeAccounts.isEmpty ? [claude] : claudeAccounts) + [antigravity]
     }
 }

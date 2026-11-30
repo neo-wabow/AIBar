@@ -13,6 +13,17 @@ enum SnapshotText {
     }
 
     private static func renderProvider(_ usage: ProviderUsage) -> String {
+        if usage.kind == .antigravity {
+            var lines = usage.scopedLimits.map { limit in
+                let window = limit.window
+                let remaining = window.isExpired ? "待更新" : TokenFormat.percent(window.remainingPercent)
+                let reset = window.resetsAt.map { " 重置 \(DateFormatters.reset.string(from: $0))" } ?? ""
+                return "\(limit.label)=\(remaining)\(reset)"
+            }
+            if lines.isEmpty { lines.append("未同步") }
+            if let note = usage.note { lines.append(note) }
+            return "\(usage.displayTitle): \(lines.joined(separator: " | "))"
+        }
         let total = usage.kind == .claude ? usage.today.expandedTotal : usage.today.total
         let rolling = usage.kind == .claude ? usage.rollingFiveHours.expandedTotal : usage.rollingFiveHours.total
         var parts: [String] = [

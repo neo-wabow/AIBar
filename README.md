@@ -1,8 +1,8 @@
 # AIBar
 
-macOS 選單列工具，用來查看 Codex 與多個 Claude Code 帳號的剩餘額度。
+macOS 選單列工具，用來查看 Codex、Antigravity 與多個 Claude Code 帳號的剩餘額度。
 
-A macOS menu bar app for checking local Codex usage and multiple Claude Code account quotas.
+A macOS menu bar app for checking Codex, Antigravity, and multiple Claude Code account quotas.
 
 支援多個 Claude Code 帳號監看，可在選單列與彈出視窗查看各帳號剩餘額度。
 
@@ -12,10 +12,10 @@ A macOS menu bar app for checking local Codex usage and multiple Claude Code acc
 
 ## 功能重點
 
-- 在 macOS 選單列顯示 Codex 與 Claude Code 剩餘額度
+- 在 macOS 選單列顯示 Codex、Claude Code 與 Antigravity 剩餘額度
 - 支援多個 Claude Code 帳號，可用 email 區分各帳號
-- 可只顯示 Codex、只顯示 Claude，或同時顯示兩者
-- 可拖曳卡片調整 Codex / Claude 帳號顯示順序
+- 可顯示全部工具，或只顯示 Codex、Claude 或 Antigravity
+- 可拖曳卡片調整顯示順序
 - 設定與快取保存在本機；額外 Claude 帳號只向 Claude 官方查詢額度
 
 ## 環境要求
@@ -24,6 +24,7 @@ A macOS menu bar app for checking local Codex usage and multiple Claude Code acc
 - 若要從原始碼建置：Swift 5.9 相容工具鏈，或 Xcode Command Line Tools
 - Codex：沿用這台 Mac 上 Codex 已儲存的 ChatGPT 登入快取，不需要在 AIBar 重新登入；只有 session 紀錄而沒有有效登入快取時，無法取得即時額度
 - Claude：要監看的帳號需先用 Claude Code CLI 登入過一次
+- Antigravity：開啟已登入的 Antigravity 2.x 桌面版
 
 只登入 Claude Desktop 不足以提供 Claude Code 官方額度；AIBar 需要讀到 Claude Code CLI 在本機儲存的登入資訊。
 
@@ -72,6 +73,7 @@ Codex 查詢的離線回歸檢查可執行 `scripts/test_codex.sh`，使用假�
 - Claude Code 預設帳號：可透過 Claude Code `statusLine` hook 寫出的 `~/.ai-usage/claude-status/*.json` 取得官方剩餘額度。
 - Claude Code 額外帳號：透過「帳號設定」加入後，AIBar 會用該帳號的 Claude Code 登入憑證向 Claude 官方查詢剩餘額度。憑證可能放在 macOS Keychain，也可能放在該設定資料夾裡的 `.credentials.json`（不同版本的 Claude Code 存放位置不同），AIBar 兩邊都會找，並以實際帶有 token 的那一份為準。若 AIBar 需要刷新 token，會寫回原本讀到的那個位置，以免 CLI 手上的憑證失效。
 - Claude 本機備援：若尚未取得官方額度，AIBar 仍可讀取 `~/.claude/projects/**/*.jsonl` 裡的 token usage，但不會用它推估官方剩餘百分比。
+- Antigravity：從執行中的桌面版本機服務讀取各模型群組的剩餘額度與重置時間。選單列顯示有效額度中最低的剩餘百分比。關閉桌面版或暫時無法查詢時會顯示 `未同步`。
 
 AIBar 每 60 秒自動刷新；打開彈出視窗或按 Reload 也會觸發刷新。Claude 官方額度查詢會沿用 120 秒內的快取，收到 HTTP 429 限流且已有快取時會暫停查詢 5 分鐘，因此刷新介面不一定會送出新的官方請求。Codex 即時查詢不會產生模型回覆或消耗額度；Claude 的 statusline 與本機 token 紀錄仍需要新的 CLI 回覆才會產生快照。
 
@@ -176,4 +178,4 @@ AIBar 會先查詢本機 Codex app-server，不可用時再沿用既有登入快
 
 ### 多個帳號都有卡片，但選單列只顯示兩項
 
-選單列最多顯示目前模式下排序最前面的兩項。拖曳卡片調整順序，或切換「全部 / Codex / Claude」，即可選擇要優先看到的項目；其餘帳號仍可在彈出視窗查看。
+選單列最多顯示目前模式下排序最前面的兩項。拖曳卡片調整順序，或切換「全部 / Codex / Claude / Antigravity」，即可選擇要優先看到的項目；其餘帳號仍可在彈出視窗查看。

@@ -143,6 +143,66 @@ final class CodexQuotaTests {
         try expectNil(current.secondaryLimit)
     }
 
+    func testAntigravityQuotaGroupsAndDisplayMode() throws {
+        let payload = Data("""
+        {"response":{"groups":[
+            {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.25,"resetTime":"2027-01-02T00:00:00.125Z"},
+                {"bucketId":"gemini-5h","window":"5h","remainingFraction":0,"resetTime":"2026-12-31T23:00:00Z"},
+                {"bucketId":"gemini-disabled","remainingFraction":0,"disabled":true},
+                {"bucketId":"gemini-unknown","remainingFraction":true}
+            ]},
+            {"displayName":"Claude and GPT models","buckets":[
+                {"bucketId":"3p-weekly","window":"weekly","remaining":{"remainingFraction":0.5}},
+                {"bucketId":"3p-5h","window":"5h"}
+            ]}
+        ]}}
+        """.utf8)
+        let now = Date(timeIntervalSince1970: 1_798_761_600)
+        var snapshot = UsageSnapshot()
+        snapshot.antigravity.scopedLimits = AntigravityUsage.parse(payload, now: now)
+        let limits = snapshot.antigravity.scopedLimits
+        try expectEqual(limits.map(\.label), ["Gemini · 5 小時", "Gemini · 一週", "Claude + GPT · 一週"])
+        try expectEqual(limits.map { $0.window.remainingPercent }, [0, 25, 50])
+        try expectEqual(limits.map { $0.window.isExpired }, [true, false, false])
+        try expectEqual(snapshot.antigravity.antigravityRemaining(at: now), 25)
+        try expectEqual(snapshot.orderedProviders(customOrder: [], mode: .antigravity).map(\.kind), [.antigravity])
+        try expectEqual(snapshot.orderedProviders(customOrder: ["antigravity"], mode: .all).map(\.kind),
+                        [.antigravity, .codex, .claude])
+    }
+
+    @MainActor
+    func testAntigravityRefreshUpdatesMenuBar() async throws {
+        let suiteName = "AIBarTests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            throw TestFailure(message: "Could not create test preferences")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let preferences = DisplayPreferences(defaults: defaults)
+        preferences.mode = .antigravity
+        let store = UsageStore(
+            preferences: preferences,
+            collectCodex: { _ in (ProviderUsage(kind: .codex), false) },
+            collectClaude: { UsageSnapshot() },
+            collectAntigravity: {
+                var usage = ProviderUsage(kind: .antigravity)
+                usage.scopedLimits = [
+                    ScopedLimit(label: "Gemini · 5 小時", window: RateWindow(usedPercent: 20)),
+                    ScopedLimit(label: "Gemini · 一週", window: RateWindow(usedPercent: 75))
+                ]
+                return usage
+            }
+        )
+        await store.refresh()
+        for _ in 0..<40 {
+            if !store.isRefreshing { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        try expectEqual(store.isRefreshing, false)
+        try expectEqual(store.menuBarLines.map(\.code), ["AG"])
+        try expectEqual(store.menuBarLines.map(\.value), ["25%"])
+    }
+
     @MainActor
     func testAutomaticRecoveryInSameStore() async throws {
         let fixture = try CodexRefreshFixture(directory: directory)
@@ -153,7 +213,8 @@ final class CodexQuotaTests {
             collectClaude: {
                 _ = fixture.releaseClaude.wait(timeout: .now() + 20)
                 return UsageSnapshot()
-            }
+            },
+            collectAntigravity: { ProviderUsage(kind: .antigravity) }
         )
         let initialRefresh = Task { await store.refresh() }
         defer {
@@ -272,7 +333,8 @@ let checks: [(String, (CodexQuotaTests) throws -> Void)] = [
     ("testUnknownQuotaIsNotReportedAsFullAndExpiryIsPreserved", { try $0.testUnknownQuotaIsNotReportedAsFullAndExpiryIsPreserved() }),
     ("testCustomBackendNeverReceivesStoredCredentials", { try $0.testCustomBackendNeverReceivesStoredCredentials() }),
     ("testAppServerTimeoutKillsStalledProcess", { try $0.testAppServerTimeoutKillsStalledProcess() }),
-    ("testRetainedQuotaDiscardsExpiredWindows", { try $0.testRetainedQuotaDiscardsExpiredWindows() })
+    ("testRetainedQuotaDiscardsExpiredWindows", { try $0.testRetainedQuotaDiscardsExpiredWindows() }),
+    ("testAntigravityQuotaGroupsAndDisplayMode", { try $0.testAntigravityQuotaGroupsAndDisplayMode() })
 ]
 for (name, check) in checks {
     let suite = CodexQuotaTests()
@@ -291,14 +353,16 @@ Task { @MainActor in
     let suite = CodexQuotaTests()
     do {
         try suite.setUpWithError()
+        try await suite.testAntigravityRefreshUpdatesMenuBar()
+        print("PASS testAntigravityRefreshUpdatesMenuBar")
         try await suite.testAutomaticRecoveryInSameStore()
         try suite.tearDownWithError()
         print("PASS testAutomaticRecoveryInSameStore")
-        print("Passed \(checks.count + 1) Codex quota checks")
+        print("Passed \(checks.count + 2) quota checks")
         exit(0)
     } catch {
         try? suite.tearDownWithError()
-        print("FAIL testAutomaticRecoveryInSameStore: \(error)")
+        print("FAIL async quota checks: \(error)")
         exit(1)
     }
 }

@@ -163,7 +163,10 @@ struct CodexQuotaClient {
     static let usageURL = URL(string: "https://chatgpt.com/backend-api/wham/usage")!
     let credentials: CodexCredentialStore
     var now = Date()
-    var send: (URLRequest) throws -> (Data, Int) = CodexQuotaHTTP.send
+    var send: (URLRequest) throws -> (Data, Int) = { request in
+        do { return try QuotaHTTP.send(request) }
+        catch { throw CodexQuotaError.network }
+    }
 
     func fetch() throws -> CodexLiveLimits {
         let credential = try credentials.read()
@@ -197,43 +200,5 @@ struct CodexQuotaClient {
         guard primary != nil || secondary != nil else { throw CodexQuotaError.invalidResponse }
         return CodexLiveLimits(primary: primary, secondary: secondary,
                                planType: root["plan_type"] as? String, accountEmail: root["email"] as? String)
-    }
-}
-
-private final class CodexQuotaHTTP: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-
-    static func send(_ request: URLRequest) throws -> (Data, Int) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        let session = URLSession(configuration: configuration, delegate: CodexQuotaHTTP(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let response = Response()
-        let ready = DispatchSemaphore(value: 0)
-        let task = session.dataTask(with: request) { data, result, _ in
-            response.lock.lock()
-            if let data, data.count < 1_048_576, let result = result as? HTTPURLResponse {
-                response.value = (data, result.statusCode)
-            }
-            response.lock.unlock()
-            ready.signal()
-        }
-        task.resume()
-        guard ready.wait(timeout: .now() + 12) == .success else { throw CodexQuotaError.network }
-        response.lock.lock()
-        defer { response.lock.unlock() }
-        guard let value = response.value else { throw CodexQuotaError.network }
-        return value
-    }
-
-    private final class Response: @unchecked Sendable {
-        let lock = NSLock()
-        var value: (Data, Int)?
     }
 }

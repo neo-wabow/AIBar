@@ -11,4 +11,5 @@ enum AppColors {
     static let backgroundBottom = Color(red: 0.91, green: 0.93, blue: 0.96)
     static let codexAccent = Color(red: 0.08, green: 0.28, blue: 0.62)
     static let claudeAccent = Color(red: 0.78, green: 0.34, blue: 0.08)
+    static let antigravityAccent = Color(red: 0.35, green: 0.24, blue: 0.72)
 }

@@ -5,26 +5,16 @@ enum ProviderDisplayMode: String, CaseIterable, Identifiable {
     case all
     case codex
     case claude
+    case antigravity
 
     var id: String { rawValue }
 
     var title: String {
-        switch self {
-        case .all: return "全部"
-        case .codex: return "Codex"
-        case .claude: return "Claude"
-        }
+        ProviderKind(rawValue: rawValue)?.title ?? "全部"
     }
 
     func includes(_ kind: ProviderKind) -> Bool {
-        switch self {
-        case .all:
-            return true
-        case .codex:
-            return kind == .codex
-        case .claude:
-            return kind == .claude
-        }
+        self == .all || rawValue == kind.rawValue
     }
 }
 
@@ -72,8 +62,7 @@ final class DisplayPreferences: ObservableObject {
 
 extension UsageSnapshot {
     func orderedProviders(customOrder: [String], mode: ProviderDisplayMode) -> [ProviderUsage] {
-        let all = ([codex] + (claudeAccounts.isEmpty ? [claude] : claudeAccounts))
-            .filter { mode.includes($0.kind) }
+        let all = providers.filter { mode.includes($0.kind) }
         return all.enumerated().sorted { lhs, rhs in
             let li = customOrder.firstIndex(of: lhs.element.orderKey) ?? Int.max
             let ri = customOrder.firstIndex(of: rhs.element.orderKey) ?? Int.max

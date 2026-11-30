@@ -36,6 +36,7 @@ struct UsageCollector {
         let codex = collectCodex().usage
         var snapshot = collectClaude()
         snapshot.codex = codex
+        snapshot.antigravity = AntigravityUsage(fileManager: fileManager).collect()
         return snapshot
     }
 

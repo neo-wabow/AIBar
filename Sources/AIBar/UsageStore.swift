@@ -26,11 +26,14 @@ final class UsageStore: ObservableObject {
     private let codexTimeout: TimeInterval
     private let collectCodex: @Sendable (ProviderUsage?) -> (usage: ProviderUsage, isLive: Bool)
     private let collectClaude: @Sendable () -> UsageSnapshot
+    private let collectAntigravity: @Sendable () -> ProviderUsage
     private var lastLiveCodex: ProviderUsage?
     private var codexAttempt: UUID?
     private var codexWorker: Task<Void, Never>?
     private var codexDeadline: Task<Void, Never>?
     private var isRefreshingClaude = false
+    private var isRefreshingAntigravity = false
+    private var hasCompletedAntigravityRefresh = false
     private var refreshTimer: DispatchSourceTimer?
     private var preferenceCancellable: AnyCancellable?
     // Holds the process in an "active" state so macOS App Nap does not suspend the
@@ -43,7 +46,10 @@ final class UsageStore: ObservableObject {
     @Published private(set) var hasCompletedInitialRefresh = false
 
     var isLoadingInitialSnapshot: Bool {
-        isRefreshing && !hasCompletedInitialRefresh
+        if preferences.mode == .antigravity {
+            return isRefreshingAntigravity && !hasCompletedAntigravityRefresh
+        }
+        return isRefreshing && !hasCompletedInitialRefresh
     }
 
     var menuBarSymbol: String {
@@ -106,8 +112,13 @@ final class UsageStore: ObservableObject {
     static let scopedRowHeight: CGFloat = 29
 
     /// Rendered height of a single card, accounting for any per-model scoped rows.
-    static func cardHeight(scopedCount: Int) -> CGFloat {
-        providerRowHeight + CGFloat(scopedCount) * scopedRowHeight
+    static func cardHeight(for usage: ProviderUsage) -> CGFloat {
+        let scopedHeight = CGFloat(usage.scopedLimits.count) * scopedRowHeight
+        if usage.kind == .antigravity {
+            // The header and vertical padding take up 50 points on their own.
+            return max(providerRowHeight, 50 + scopedHeight)
+        }
+        return providerRowHeight + scopedHeight
     }
 
     /// Pixel budget for the list before it starts scrolling: the cap number of
@@ -140,7 +151,7 @@ final class UsageStore: ObservableObject {
 
     /// Real rendered height of each visible provider card, in display order.
     var providerCardHeights: [CGFloat] {
-        visibleProviders.map { Self.cardHeight(scopedCount: $0.scopedLimits.count) }
+        visibleProviders.map(Self.cardHeight(for:))
     }
 
     private var popoverContentHeight: CGFloat {
@@ -165,13 +176,17 @@ final class UsageStore: ObservableObject {
         collectCodex: @escaping @Sendable (ProviderUsage?) -> (usage: ProviderUsage, isLive: Bool) = {
             UsageCollector().collectCodex(previousLive: $0)
         },
-        collectClaude: @escaping @Sendable () -> UsageSnapshot = { UsageCollector().collectClaude() }
+        collectClaude: @escaping @Sendable () -> UsageSnapshot = { UsageCollector().collectClaude() },
+        collectAntigravity: @escaping @Sendable () -> ProviderUsage = {
+            AntigravityUsage(fileManager: .default).collect()
+        }
     ) {
         self.preferences = preferences
         self.refreshInterval = refreshInterval
         self.codexTimeout = codexTimeout
         self.collectCodex = collectCodex
         self.collectClaude = collectClaude
+        self.collectAntigravity = collectAntigravity
         nextRefreshAt = Date().addingTimeInterval(refreshInterval)
 
         // Prevent App Nap from freezing the periodic refresh while the app sits idle in
@@ -217,6 +232,7 @@ final class UsageStore: ObservableObject {
 
     func refresh() async {
         startCodexRefresh()
+        startAntigravityRefresh()
 
         guard !isRefreshingClaude else { return }
         isRefreshingClaude = true
@@ -229,7 +245,27 @@ final class UsageStore: ObservableObject {
         updated.errors = result.errors
         snapshot = updated
         isRefreshingClaude = false
-        isRefreshing = codexAttempt != nil
+        updateRefreshState()
+    }
+
+    private func startAntigravityRefresh() {
+        guard !isRefreshingAntigravity else { return }
+        isRefreshingAntigravity = true
+        isRefreshing = true
+        let collect = collectAntigravity
+        Task.detached(priority: .utility) { [weak self] in
+            let usage = collect()
+            await self?.finishAntigravityRefresh(usage)
+        }
+    }
+
+    private func finishAntigravityRefresh(_ usage: ProviderUsage) {
+        var updated = snapshot
+        updated.antigravity = usage
+        snapshot = updated
+        hasCompletedAntigravityRefresh = true
+        isRefreshingAntigravity = false
+        updateRefreshState()
     }
 
     private func startCodexRefresh() {
@@ -286,7 +322,11 @@ final class UsageStore: ObservableObject {
         updated.capturedAt = Date()
         snapshot = updated
         hasCompletedInitialRefresh = true
-        isRefreshing = isRefreshingClaude
+        updateRefreshState()
+    }
+
+    private func updateRefreshState() {
+        isRefreshing = codexAttempt != nil || isRefreshingClaude || isRefreshingAntigravity
     }
 
     private func menuBarRemainingValues() -> [Double] {
@@ -294,6 +334,7 @@ final class UsageStore: ObservableObject {
     }
 
     private func menuBarRemainingValue(for usage: ProviderUsage) -> Double? {
+        if usage.kind == .antigravity { return usage.antigravityRemaining() }
         // Expired or unsynced windows cannot represent the current allowance.
         if let primary = usage.primaryLimit, !primary.isExpired { return primary.remainingPercent }
         if let secondary = usage.secondaryLimit, !secondary.isExpired { return secondary.remainingPercent }
