@@ -25,6 +25,7 @@ struct ProviderCard: View {
     }
 
     private var cardTitle: String {
+        if usage.isUnnamedAntigravityCLI { return usage.displayTitle }
         if showsAccountName, let accountName = usage.accountName, !accountName.isEmpty, accountName != "default" {
             return accountName
         }
@@ -135,6 +136,18 @@ struct ProviderCard: View {
 
             Spacer(minLength: 4)
 
+            if usage.kind == .antigravity, usage.accountName != nil || usage.isUnnamedAntigravityCLI {
+                Text(antigravitySyncLabel)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(usage.isAntigravityLive ? accent : AppColors.tertiary)
+                if usage.antigravitySource == .desktop, usage.antigravityCLIReading != nil {
+                    Text("另有 CLI")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(accent)
+                        .help("在 Antigravity 帳號設定查看 CLI 額度")
+                }
+            }
+
             if showsDragHandle {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 12, weight: .semibold))
@@ -142,6 +155,14 @@ struct ProviderCard: View {
                     .help("拖曳調整順序")
             }
         }
+    }
+
+    private var antigravitySyncLabel: String {
+        if usage.antigravitySource == .cli, usage.isAntigravityLive { return "CLI 即時" }
+        if usage.isAntigravityLive { return "已同步" }
+        if usage.scopedLimits.isEmpty { return "未同步" }
+        if usage.antigravitySource == .cliImport { return "CLI 舊版快照" }
+        return usage.antigravitySource == .cli ? "CLI 回報" : "上次同步"
     }
 
     private var unavailableText: String {

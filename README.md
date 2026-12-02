@@ -13,7 +13,7 @@ A macOS menu bar app for checking Codex, Antigravity, and multiple Claude Code a
 ## 功能重點
 
 - 在 macOS 選單列顯示 Codex、Claude Code 與 Antigravity 剩餘額度
-- 支援多個 Claude Code 帳號，可用 email 區分各帳號
+- 支援多個 Claude Code 和 Antigravity 帳號，可用 email 區分各帳號
 - 可顯示全部工具，或只顯示 Codex、Claude 或 Antigravity
 - 可拖曳卡片調整顯示順序
 - 設定與快取保存在本機；額外 Claude 帳號只向 Claude 官方查詢額度
@@ -24,7 +24,7 @@ A macOS menu bar app for checking Codex, Antigravity, and multiple Claude Code a
 - 若要從原始碼建置：Swift 5.9 相容工具鏈，或 Xcode Command Line Tools
 - Codex：沿用這台 Mac 上 Codex 已儲存的 ChatGPT 登入快取，不需要在 AIBar 重新登入；只有 session 紀錄而沒有有效登入快取時，無法取得即時額度
 - Claude：要監看的帳號需先用 Claude Code CLI 登入過一次
-- Antigravity：開啟已登入的 Antigravity 2.x 桌面版
+- Antigravity：開啟已登入的 Antigravity 2.x 桌面版，或設定 Antigravity CLI 的額度回報
 
 只登入 Claude Desktop 不足以提供 Claude Code 官方額度；AIBar 需要讀到 Claude Code CLI 在本機儲存的登入資訊。
 
@@ -46,6 +46,39 @@ AIBar 監看的單位是 `CLAUDE_CONFIG_DIR`（預設帳號是 `~/.claude`），
 - **透過官方查詢的卡片會以目前登入者的 email 命名**。身分查證結果會快取一小時；登入憑證改變時會重新查證。若暫時無法查證，可能沿用上次已知的 email 或加入時儲存的名稱，因此名稱未更新時應一併確認同步狀態。
 - **兩個資料夾登入同一個帳號，會出現兩張代表同一帳號的卡片**。各資料夾的快取時間可能不同，數字不一定同時更新。
 - 打開「帳號設定」可查看各列的 email 與設定資料夾名稱；將滑鼠停在該列可查看完整路徑。
+
+## 多帳號（Antigravity）
+
+1. 開啟 Antigravity 桌面版並登入第一個帳號。
+2. 在 AIBar 打開「帳號設定 → Antigravity」，按「重新整理」。
+3. 在 Antigravity 切換到下一個帳號，再回到 AIBar 重新整理。各帳號會依 email 分開顯示，也可在帳號設定個別隱藏。
+
+AIBar 從執行中的 Antigravity 桌面版讀取目前登入帳號的額度。先前帳號會標示「上次同步」，仍有效的額度會保留至重置時間。若未回報重置時間，最多保留 15 分鐘。要更新先前帳號的額度，切換回該帳號即可。
+
+### 從 Antigravity CLI 加入帳號
+
+1. 在 AIBar 用量面板點「Antigravity CLI 帳號」，再點「加入 CLI 帳號…」。
+2. 按「登入 CLI…」，在 AIBar 開啟的 agy 視窗登入這次要加入的 Google 帳號。執行 `/usage` 後用 `/exit` 返回 AIBar。找不到 `agy` 時可按「安裝 CLI 並繼續」。
+3. 若額度查詢未提供 Email，確認剛才登入的帳號，再按「確認並啟用自動更新」。
+4. 顯示「已連結自動更新」後按「完成」。舊帳號列若顯示「尚未連結自動更新」，按「連結…」完成一次獨立登入。
+
+有額度回報時，帳號列會顯示「CLI 回報」、時間和各項額度。加入帳號視窗會顯示 CLI 是否已啟動回報，以及是否已收到帳號和額度。
+
+要刪除舊版匯入或已新增的 CLI 帳號，在該帳號列按「移除 CLI…」。AIBar 會清除該 Email 的 CLI 快照，保留桌面版帳號與 Google 登入。日後可使用「加入 CLI 帳號…」重新加入。
+
+也可以直接在終端機設定額度回報。將下列路徑換成你存放 AIBar 的位置。
+
+```sh
+/Applications/AIBar.app/Contents/MacOS/AIBar --add-antigravity-account
+```
+
+重新開啟 `agy`，登入要加入的帳號，再執行 `/usage`。AIBar 會透過 status line 收到帳號及額度，並在下一次重新整理時顯示。若已為 `agy` 設定啟用中的自訂 status line，原有顯示會繼續運作。使用不同的 CLI 設定環境時，在每個環境各執行一次上述指令。
+
+AIBar 每分鐘及按「重新整理」時會逐一查詢已連結的 CLI 帳號。每個帳號使用 `agy` 自行管理的獨立登入目錄。失效的登入會保留上次額度與時間，可在帳號列按「重新登入…」。尚未連結任何帳號時，仍可查看預設 CLI 的即時額度。
+
+CLI 卡片固定顯示 Gemini 和 Claude + GPT 各自的 5 小時及一週額度。若 CLI 有回傳百分比但缺少有效的重置時間，該欄仍會顯示百分比。沒有回傳的額度會顯示 `--`。
+
+桌面版和 CLI 回報同一個 Email 時會共用一張卡片。已連結自動更新的帳號，卡片顯示 CLI 額度；帳號設定仍會顯示桌面版同步時間。
 
 ## 從原始碼建置
 
@@ -73,7 +106,7 @@ Codex 查詢的離線回歸檢查可執行 `scripts/test_codex.sh`，使用假�
 - Claude Code 預設帳號：可透過 Claude Code `statusLine` hook 寫出的 `~/.ai-usage/claude-status/*.json` 取得官方剩餘額度。
 - Claude Code 額外帳號：透過「帳號設定」加入後，AIBar 會用該帳號的 Claude Code 登入憑證向 Claude 官方查詢剩餘額度。憑證可能放在 macOS Keychain，也可能放在該設定資料夾裡的 `.credentials.json`（不同版本的 Claude Code 存放位置不同），AIBar 兩邊都會找，並以實際帶有 token 的那一份為準。若 AIBar 需要刷新 token，會寫回原本讀到的那個位置，以免 CLI 手上的憑證失效。
 - Claude 本機備援：若尚未取得官方額度，AIBar 仍可讀取 `~/.claude/projects/**/*.jsonl` 裡的 token usage，但不會用它推估官方剩餘百分比。
-- Antigravity：從執行中的桌面版本機服務讀取各模型群組的剩餘額度與重置時間。選單列顯示有效額度中最低的剩餘百分比。關閉桌面版或暫時無法查詢時會顯示 `未同步`。
+- Antigravity：從桌面版的本機服務或 CLI 的 status line 讀取已登入帳號的 email、各模型群組的剩餘額度與重置時間。帳號與上次額度快照保存在本機。每張卡片在選單列以最低的有效剩餘百分比顯示。
 
 AIBar 每 60 秒自動刷新；打開彈出視窗或按 Reload 也會觸發刷新。Claude 官方額度查詢會沿用 120 秒內的快取，收到 HTTP 429 限流且已有快取時會暫停查詢 5 分鐘，因此刷新介面不一定會送出新的官方請求。Codex 即時查詢不會產生模型回覆或消耗額度；Claude 的 statusline 與本機 token 紀錄仍需要新的 CLI 回覆才會產生快照。
 

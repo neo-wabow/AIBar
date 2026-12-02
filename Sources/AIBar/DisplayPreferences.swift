@@ -36,8 +36,15 @@ final class DisplayPreferences: ObservableObject {
         }
     }
 
+    @Published private(set) var hiddenAntigravityAccounts: Set<String> {
+        didSet {
+            defaults.set(hiddenAntigravityAccounts.sorted(), forKey: Self.hiddenAntigravityKey)
+        }
+    }
+
     private static let modeKey = "display.mode"
     private static let orderKey = "display.providerOrder"
+    private static let hiddenAntigravityKey = "display.hiddenAntigravityAccounts"
 
     private let defaults: UserDefaults
 
@@ -45,6 +52,15 @@ final class DisplayPreferences: ObservableObject {
         self.defaults = defaults
         mode = ProviderDisplayMode(rawValue: defaults.string(forKey: Self.modeKey) ?? "") ?? .all
         providerOrder = defaults.stringArray(forKey: Self.orderKey) ?? []
+        hiddenAntigravityAccounts = Set(defaults.stringArray(forKey: Self.hiddenAntigravityKey) ?? [])
+    }
+
+    func setAntigravityAccount(_ id: String, visible: Bool) {
+        if visible {
+            hiddenAntigravityAccounts.remove(id)
+        } else {
+            hiddenAntigravityAccounts.insert(id)
+        }
     }
 
     /// Reorders `source` to sit just before `target`, using the currently displayed
@@ -63,9 +79,15 @@ final class DisplayPreferences: ObservableObject {
 extension UsageSnapshot {
     func orderedProviders(customOrder: [String], mode: ProviderDisplayMode) -> [ProviderUsage] {
         let all = providers.filter { mode.includes($0.kind) }
+        func rank(_ usage: ProviderUsage) -> Int {
+            if let index = customOrder.firstIndex(of: usage.orderKey) { return index }
+            // Keep the Antigravity slot selected in earlier AIBar builds.
+            if usage.kind == .antigravity, let index = customOrder.firstIndex(of: "antigravity") { return index }
+            return Int.max
+        }
         return all.enumerated().sorted { lhs, rhs in
-            let li = customOrder.firstIndex(of: lhs.element.orderKey) ?? Int.max
-            let ri = customOrder.firstIndex(of: rhs.element.orderKey) ?? Int.max
+            let li = rank(lhs.element)
+            let ri = rank(rhs.element)
             if li != ri { return li < ri }
             return lhs.offset < rhs.offset
         }.map(\.element)

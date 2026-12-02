@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 extension Notification.Name {
@@ -11,16 +12,24 @@ extension Notification.Name {
 /// popover. A menu-bar (accessory) app has no normal window, so this activates the
 /// app and brings the window forward explicitly.
 @MainActor
-final class AccountsWindowController: NSObject, NSWindowDelegate {
+final class AccountsWindowController: NSObject, NSWindowDelegate, ObservableObject {
     static let shared = AccountsWindowController()
 
     private var window: NSWindow?
+    @Published var selection = ProviderKind.claude
 
     func show(
         store: ClaudeAccountsStore,
+        usageStore: UsageStore,
+        select provider: ProviderKind?,
         onChange: @escaping () -> Void,
         onBack: @escaping () -> Void
     ) {
+        if let provider {
+            selection = provider
+        } else if window == nil {
+            selection = usageStore.preferences.mode == .antigravity ? .antigravity : .claude
+        }
         if let window {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
@@ -28,7 +37,9 @@ final class AccountsWindowController: NSObject, NSWindowDelegate {
         }
 
         let hosting = NSHostingController(
-            rootView: AccountsSettingsView(store: store, onChange: onChange, onBack: onBack)
+            rootView: ProviderAccountsSettingsView(
+                claudeStore: store, usageStore: usageStore, controller: self, onChange: onChange, onBack: onBack
+            )
         )
         let window = NSWindow(contentViewController: hosting)
         window.title = "AIBar 帳號設定"
@@ -46,7 +57,11 @@ final class AccountsWindowController: NSObject, NSWindowDelegate {
     }
 
     func close() {
-        window?.close()
+        guard let window else { return }
+        for sheet in window.sheets {
+            window.endSheet(sheet, returnCode: .cancel)
+        }
+        window.close()
     }
 
     var isVisible: Bool {

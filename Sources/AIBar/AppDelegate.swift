@@ -122,16 +122,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.delegate = self
         popover.contentSize = store.popoverSize
         popover.contentViewController = NSHostingController(
-            rootView: UsagePopover(store: store, onManageAccounts: { [weak self] in
-                self?.showAccountsWindow()
-            })
+            rootView: UsagePopover(
+                store: store,
+                onManageAccounts: { [weak self] provider in
+                    self?.showAccountsWindow(select: provider)
+                },
+                onQuit: { [weak self] in self?.quit() }
+            )
             .frame(width: store.popoverSize.width)
         )
     }
 
-    private func showAccountsWindow() {
+    private func quit() {
+        // An open settings sheet can prevent AppKit from terminating the app.
+        AccountsWindowController.shared.close()
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func showAccountsWindow(select provider: ProviderKind?) {
         AccountsWindowController.shared.show(
             store: accountsStore,
+            usageStore: store,
+            select: provider,
             onChange: { [weak self] in
                 self?.accountsStore.load()
                 Task { await self?.store.refresh() }

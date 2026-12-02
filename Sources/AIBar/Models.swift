@@ -62,7 +62,7 @@ struct TokenTotals: Equatable {
     }
 }
 
-struct RateWindow: Equatable {
+struct RateWindow: Codable, Equatable, Sendable {
     static let unknownResetMaxAge: TimeInterval = 15 * 60
 
     var usedPercent: Double?
@@ -83,9 +83,15 @@ struct RateWindow: Equatable {
 }
 
 /// An allowance for a specific model or group of models.
-struct ScopedLimit: Equatable {
+struct ScopedLimit: Codable, Equatable, Sendable {
     var label: String
     var window: RateWindow
+}
+
+enum AntigravityQuotaSource: String, Codable {
+    case desktop
+    case cli
+    case cliImport
 }
 
 /// A config dir whose login the token endpoint rejected, and who was signed in there.
@@ -97,6 +103,7 @@ struct ClaudeReloginTarget: Equatable {
 
 struct ProviderUsage: Identifiable, Equatable {
     var id: String {
+        if kind == .antigravity { return orderKey }
         if let accountName, !accountName.isEmpty {
             return "\(kind.rawValue)-\(accountName)"
         }
@@ -127,6 +134,12 @@ struct ProviderUsage: Identifiable, Equatable {
     var statuslineCapturedAt: Date?
     var limitErrorAt: Date?
     var note: String?
+    var isAntigravityLive = false
+    var isAntigravityCLILive = false
+    var antigravitySource = AntigravityQuotaSource.desktop
+    var antigravityDesktopReading: AntigravityAccountReading?
+    var antigravityCLIReading: AntigravityAccountReading?
+    var antigravityCLISyncError: String?
     /// Set when this Claude account's login can no longer be refreshed; the card
     /// then offers a re-login for its config dir instead of frozen numbers.
     var claudeRelogin: ClaudeReloginTarget?
@@ -163,13 +176,15 @@ struct ProviderUsage: Identifiable, Equatable {
     }
 
     var displayTitle: String {
-        guard kind == .claude, let accountName = displayAccountName else {
+        if isUnnamedAntigravityCLI { return "Antigravity 目前 CLI" }
+        guard kind != .codex, let accountName = displayAccountName else {
             return kind.title
         }
         return "\(kind.title) \(accountName)"
     }
 
     var menuBarCode: String {
+        if isUnnamedAntigravityCLI { return "AG CLI" }
         guard kind == .claude, let accountName = displayAccountName else {
             return kind.menuBarCode
         }
@@ -226,6 +241,10 @@ struct ProviderUsage: Identifiable, Equatable {
         primaryLimit != nil || secondaryLimit != nil || (kind == .antigravity && !scopedLimits.isEmpty)
     }
 
+    var isUnnamedAntigravityCLI: Bool {
+        kind == .antigravity && antigravitySource == .cli && accountName == nil
+    }
+
     func antigravityRemaining(at date: Date = Date()) -> Double? {
         scopedLimits.compactMap { limit -> Double? in
             let window = limit.window
@@ -240,7 +259,9 @@ struct ProviderUsage: Identifiable, Equatable {
         switch kind {
         case .codex: return "codex"
         case .claude: return "claude:\(claudeMergeKey ?? accountName ?? "default")"
-        case .antigravity: return "antigravity"
+        case .antigravity:
+            if isUnnamedAntigravityCLI { return "antigravity:current-cli" }
+            return displayAccountName.map { "antigravity:\($0.lowercased())" } ?? "antigravity"
         }
     }
 }
@@ -255,6 +276,10 @@ enum MenuBarCodeResolver {
             codes[0].caseInsensitiveCompare(codes[1]) == .orderedSame
         else {
             return codes
+        }
+
+        if providers.allSatisfy({ $0.kind == .antigravity }) {
+            return ["AG1", "AG2"]
         }
 
         if
@@ -298,11 +323,11 @@ struct UsageSnapshot: Equatable {
     var codex = ProviderUsage(kind: .codex)
     var claude = ProviderUsage(kind: .claude)
     var claudeAccounts: [ProviderUsage] = []
-    var antigravity = ProviderUsage(kind: .antigravity)
+    var antigravityAccounts = [ProviderUsage(kind: .antigravity)]
     var capturedAt = Date()
     var errors: [String] = []
 
     var providers: [ProviderUsage] {
-        [codex] + (claudeAccounts.isEmpty ? [claude] : claudeAccounts) + [antigravity]
+        [codex] + (claudeAccounts.isEmpty ? [claude] : claudeAccounts) + antigravityAccounts
     }
 }

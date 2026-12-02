@@ -26,7 +26,7 @@ final class UsageStore: ObservableObject {
     private let codexTimeout: TimeInterval
     private let collectCodex: @Sendable (ProviderUsage?) -> (usage: ProviderUsage, isLive: Bool)
     private let collectClaude: @Sendable () -> UsageSnapshot
-    private let collectAntigravity: @Sendable () -> ProviderUsage
+    private let collectAntigravity: @Sendable () -> [ProviderUsage]
     private var lastLiveCodex: ProviderUsage?
     private var codexAttempt: UUID?
     private var codexWorker: Task<Void, Never>?
@@ -34,6 +34,7 @@ final class UsageStore: ObservableObject {
     private var isRefreshingClaude = false
     private var isRefreshingAntigravity = false
     private var hasCompletedAntigravityRefresh = false
+    private var antigravityRevision = 0
     private var refreshTimer: DispatchSourceTimer?
     private var preferenceCancellable: AnyCancellable?
     // Holds the process in an "active" state so macOS App Nap does not suspend the
@@ -100,7 +101,20 @@ final class UsageStore: ObservableObject {
     }
 
     var visibleProviders: [ProviderUsage] {
-        snapshot.orderedProviders(customOrder: preferences.providerOrder, mode: preferences.mode)
+        let ordered = snapshot.orderedProviders(customOrder: preferences.providerOrder, mode: preferences.mode)
+        let visible = ordered.filter {
+            $0.kind != .antigravity || !preferences.hiddenAntigravityAccounts.contains($0.orderKey)
+        }
+        if visible.isEmpty, preferences.mode == .antigravity {
+            var usage = ProviderUsage(kind: .antigravity)
+            usage.note = "可從帳號設定開啟要顯示的 Antigravity 帳號。"
+            return [usage]
+        }
+        return visible
+    }
+
+    var showsAntigravityCLIActions: Bool {
+        preferences.mode.includes(.antigravity)
     }
 
     // Provider card metrics, shared with UsagePopover so the window height and the
@@ -163,10 +177,11 @@ final class UsageStore: ObservableObject {
         let footerHeight: CGFloat = 28
         let verticalPadding: CGFloat = 24
         let errorHeight: CGFloat = snapshot.errors.isEmpty ? 0 : min(86, 32 + CGFloat(snapshot.errors.count) * 17)
-        let sectionCount = snapshot.errors.isEmpty ? 3 : 4
+        let cliActionsHeight: CGFloat = showsAntigravityCLIActions ? 25 : 0
+        let sectionCount = (snapshot.errors.isEmpty ? 3 : 4) + (showsAntigravityCLIActions ? 1 : 0)
         let sectionSpacing = CGFloat(sectionCount - 1) * 9
 
-        return verticalPadding + providerListHeight + controlsHeight + footerHeight + errorHeight + sectionSpacing
+        return verticalPadding + providerListHeight + controlsHeight + footerHeight + errorHeight + cliActionsHeight + sectionSpacing
     }
 
     init(
@@ -177,8 +192,9 @@ final class UsageStore: ObservableObject {
             UsageCollector().collectCodex(previousLive: $0)
         },
         collectClaude: @escaping @Sendable () -> UsageSnapshot = { UsageCollector().collectClaude() },
-        collectAntigravity: @escaping @Sendable () -> ProviderUsage = {
-            AntigravityUsage(fileManager: .default).collect()
+        collectAntigravity: @escaping @Sendable () -> [ProviderUsage] = {
+            AntigravityUsage(fileManager: .default, readCLIQuota: { try AntigravityCLIQuota.read() },
+                             readCLIProfileQuota: { try AntigravityCLIQuota.read(profile: $0) }).collect()
         }
     ) {
         self.preferences = preferences
@@ -253,18 +269,50 @@ final class UsageStore: ObservableObject {
         isRefreshingAntigravity = true
         isRefreshing = true
         let collect = collectAntigravity
+        let revision = antigravityRevision
         Task.detached(priority: .utility) { [weak self] in
             let usage = collect()
-            await self?.finishAntigravityRefresh(usage)
+            await self?.finishAntigravityRefresh(usage, revision: revision)
         }
     }
 
-    private func finishAntigravityRefresh(_ usage: ProviderUsage) {
+    func removeAntigravityCLIAccount(_ email: String, cache: AntigravityAccountCache = .init(fileManager: .default)) throws {
+        try cache.removeCLIAccount(email)
+        antigravityRevision += 1
         var updated = snapshot
-        updated.antigravity = usage
+        updated.antigravityAccounts = updated.antigravityAccounts.compactMap { account in
+            guard account.accountName?.caseInsensitiveCompare(email) == .orderedSame else { return account }
+            if account.antigravitySource == .desktop {
+                var account = account
+                account.antigravityCLIReading = nil
+                account.isAntigravityCLILive = false
+                account.antigravityCLISyncError = nil
+                return account
+            }
+            guard let desktop = account.antigravityDesktopReading else {
+                preferences.setAntigravityAccount(account.orderKey, visible: true)
+                return nil
+            }
+            var remaining = desktop.usage(isLive: false, now: Date())
+            remaining.antigravityDesktopReading = desktop
+            return remaining
+        }
+        if updated.antigravityAccounts.isEmpty {
+            updated.antigravityAccounts = [ProviderUsage(kind: .antigravity)]
+        }
+        snapshot = updated
+    }
+
+    private func finishAntigravityRefresh(_ accounts: [ProviderUsage], revision: Int) {
+        isRefreshingAntigravity = false
+        guard revision == antigravityRevision else {
+            startAntigravityRefresh()
+            return
+        }
+        var updated = snapshot
+        updated.antigravityAccounts = accounts
         snapshot = updated
         hasCompletedAntigravityRefresh = true
-        isRefreshingAntigravity = false
         updateRefreshState()
     }
 
